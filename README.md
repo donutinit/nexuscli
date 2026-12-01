@@ -267,7 +267,7 @@ nexuscli api Curso/ConsultarDetalleCurso '{"CursoId": 100001}'
 
 Lo mismo vale para `nexuscli siase ...`.
 
-`nexuscli api` llama cualquier método de lectura (`Consultar*`) del API de Nexus. Los que modifican algo exigen `--escribir` y confirmación. Leer no tiene restricciones; entregar, borrar, publicar o pre-registrarse en una AFI necesita `-y`, y [AGENTS.md](AGENTS.md) le pide al agente usarlo solo cuando la persona se lo pidió.
+`nexuscli api` llama métodos de lectura (`Consultar*`) del API de Nexus. Los que modifican algo exigen `--escribir` y confirmación. Un agente solo debe entregar, borrar, publicar, mandar mensajes, inscribir o liberar una AFI si la persona lo pide explícitamente. `-y` omite la confirmación interactiva; úsalo solo después de que la persona apruebe el resumen concreto. Para datos personales, consulta solo lo que necesita.
 
 ## cómo funciona
 
@@ -298,10 +298,14 @@ Todos tienen permisos 600 dentro de carpetas 700, así que solo tu usuario los l
 
 ## desarrollo
 
+El código vive en `src/nexuscli/`. `client.py` maneja HTTP y la sesión de Nexus; `nexus.py` concentra los endpoints y `cli.py` los comandos. `clonar.py` y `markdown.py` generan la copia local; `materias.py` maneja códigos y clones, `store.py` registra lo visto y `pace.py` controla las pausas.
+
+Para SIASE, `siase.py` maneja la sesión, los parsers y las AFI; `dom.py` arma el árbol HTML tolerante. `siase_escolar.py` contiene las consultas escolares y sus parsers, y `cli_siase.py` los comandos.
+
 ```sh
-uv sync
-uv run pytest                            # sin red, contra un Nexus falso
-uv run python docs/capturas/generar.py   # regenera las imágenes de este README
+uv sync --frozen
+uv run --frozen pytest                            # sin red, con Nexus y SIASE ficticios
+uv run --frozen python docs/capturas/generar.py   # regenera las imágenes con Chromium
 ```
 
 Las capturas salen del CLI real corriendo contra el Nexus de mentira de [docs/capturas/demo.py](docs/capturas/demo.py) y el SIASE de mentira de [tests/siase_falso.py](tests/siase_falso.py), que también usan los tests. Las materias, profes, compañeros y eventos que aparecen son inventados.
