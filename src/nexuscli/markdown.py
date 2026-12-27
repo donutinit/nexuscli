@@ -247,8 +247,8 @@ def _envolver(txt: str, marca: str) -> str:
 
 def _limpiar(txt: str) -> str:
     lineas = [re.sub(r"[ \t]+", " ", ln).strip() for ln in txt.split("\n")]
-    # ****: negritas pegadas que quedaron vacías o contiguas.
-    lineas = [re.sub(r"\*\*\s*\*\*", "", ln) for ln in lineas]
+    # ****: negritas pegadas que quedaron vacías o contiguas; el espacio entre las dos se conserva.
+    lineas = [re.sub(r"\*\*(\s*)\*\*", r"\1", ln) for ln in lineas]
     salida: list[str] = []
     for ln in lineas:
         if ln or (salida and salida[-1]):

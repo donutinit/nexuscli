@@ -187,3 +187,62 @@ def test_markdown_tablas_y_ligas():
     assert "[la guía](https://x.mx/a%20b)" in md and "<https://y.mx>" in md
     assert "y.mx>  \nfin" in md
     assert "1. uno\n  - sub\n2. dos" in md
+
+
+def test_markdown_negritas_contiguas_conservan_el_espacio():
+    assert html_a_md("<p><strong>Fecha</strong> <strong>límite</strong></p>") == "**Fecha límite**"
+    assert html_a_md("<p><strong>Fe</strong><strong>cha</strong></p>") == "**Fecha**"
+
+
+def _instrucciones(fake, html):
+    fake.on("Estructura/ConsultarDetalleEvidencia", {"Evidencia": {"Contenidos": [{"Titulo": "I", "Descripcion": html}]}})
+
+
+def test_imagenes_con_el_mismo_nombre_no_se_confunden(nx, fake, curso_falso, tmp_path):
+    base = "https://plataformanexus.uanl.mx/Contenedores G2"
+    _instrucciones(fake, f'<p><img src="{base}/a/image.png"></p><p><img src="{base}/b/image.png"></p>')
+    fake.on("plataformanexus.uanl.mx/Contenedores%20G2", lambda req: httpx.Response(200, content=str(req.url).encode()))
+    fake.routes = dict(reversed(fake.routes.items()))  # la ruta más específica primero
+    destino = tmp_path / "anau"
+    for _ in range(2):  # al resincronizar cada una conserva su archivo
+        Clonador(nx, destino, log=lambda _m: None).curso(curso_falso)
+        ins = (destino / "2.4" / "instrucciones.md").read_text()
+        assert "![imagen](img/image.png)" in ins and "![imagen](<img/image (2).png>)" in ins
+        assert b"/a/image.png" in (destino / "2.4" / "img" / "image.png").read_bytes()
+        assert b"/b/image.png" in (destino / "2.4" / "img" / "image (2).png").read_bytes()
+        assert len(list((destino / "2.4" / "img").iterdir())) == 2
+        # Un clon hecho antes del arreglo tiene las dos apuntando al mismo archivo: se corrige solo.
+        man = json.loads((destino / ".nexuscli.json").read_text())
+        man["imagenes"] = dict.fromkeys(man["imagenes"], "2.4/img/image.png")
+        (destino / ".nexuscli.json").write_text(json.dumps(man))
+
+
+def test_imagen_de_otro_sitio_se_queda_como_liga(nx, fake, curso_falso, tmp_path):
+    _instrucciones(fake, '<p><img src="https://www.uanl.mx/logo.png"></p>')
+    r = Clonador(nx, tmp_path / "anau", log=lambda _m: None).curso(curso_falso)
+    assert not r.errores
+    assert "![imagen](https://www.uanl.mx/logo.png)" in (tmp_path / "anau" / "2.4" / "instrucciones.md").read_text()
+
+
+def test_descarga_fallida_no_cuenta_como_desaparecida(nx, fake, curso_falso, tmp_path):
+    destino = tmp_path / "anau"
+    Clonador(nx, destino, log=lambda _m: None).curso(curso_falso)
+    (destino / "2.4" / "GI_Ev02 guía.pdf").write_bytes(b"incompleto")
+
+    def sin_red(_req):
+        raise httpx.ReadTimeout("tardó demasiado")
+
+    fake.on("plataformanexus.uanl.mx/Contenedores", sin_red)
+    r = Clonador(nx, destino, log=lambda _m: None).curso(curso_falso)
+    assert len(r.errores) == 1 and "tardó demasiado" in r.errores[0]
+    assert r.desaparecidos == []
+
+
+def test_sin_personal_tus_entregas_no_cuentan_como_desaparecidas(nx, fake, curso_falso, tmp_path):
+    portafolio = fake.routes["Portafolio/ConsultarPortafolio"]
+    portafolio["ElementosEvaluables"][0]["Entregas"] = [{"EntregaId": 9, "Estado": True, "Documento": doc(1002, "mia.pdf", PDF_B)}]
+    destino = tmp_path / "anau"
+    Clonador(nx, destino, personal=True, log=lambda _m: None).curso(curso_falso)
+    assert (destino / "2.4" / "entregas" / "mia.pdf").exists()
+    r = Clonador(nx, destino, log=lambda _m: None).curso(curso_falso)
+    assert r.desaparecidos == []

@@ -213,6 +213,7 @@ class Clonador:
         if entrada and entrada.get("documento_id") == doc_id and al_dia(path):
             self.r.sin_cambio += 1
         elif not self.archivos:
+            self._vigentes.add(rel)
             return rel
         else:
             if path.exists() and not entrada:
@@ -241,6 +242,7 @@ class Clonador:
                     self.r.bytes += path.stat().st_size
             except (NexusError, OSError) as e:
                 self.r.errores.append(f"{rel}: {e}")
+                self._vigentes.add(rel)  # no se pudo bajar, pero sigue en Nexus
                 return rel
         self._registrar(rel, doc)
         return rel
@@ -257,11 +259,10 @@ class Clonador:
         def cb(src: str, alt: str) -> str:
             url = src.strip()
             host = urlparse(url).hostname or ""
-            if not host.endswith("uanl.mx") or not self.archivos:
+            if not host.endswith("nexus.uanl.mx") or not self.archivos:
                 return url
             rel_url = unquote(urlparse(url).path).lstrip("/")
-            conocida = self.man["imagenes"].get(url)
-            destino = conocida or f"{carpeta}/img/{nombre_archivo(Path(rel_url).name, 'imagen')}"
+            destino = self._destino_imagen(carpeta, url, nombre_archivo(Path(rel_url).name, "imagen"))
             path = self.dir / destino
             if not path.exists():
                 try:
@@ -277,6 +278,21 @@ class Clonador:
             return str(Path(destino).relative_to(carpeta)) if destino.startswith(carpeta + "/") else "../" + destino
 
         return cb
+
+    def _destino_imagen(self, carpeta: str, url: str, nombre: str) -> str:
+        """Nexus repite nombres (image.png) en contenedores distintos: cada imagen con su archivo."""
+        ruta = urlparse(url).path
+        duenas: dict[str, str] = {}
+        for u, d in self.man["imagenes"].items():
+            duenas.setdefault(d, urlparse(u).path)
+        conocida = self.man["imagenes"].get(url)
+        if conocida and duenas[conocida] == ruta:
+            return conocida
+        destino, n = f"{carpeta}/img/{nombre}", 2
+        while duenas.get(destino, ruta) != ruta:
+            destino = f"{carpeta}/img/{Path(nombre).stem} ({n}){Path(nombre).suffix}"
+            n += 1
+        return destino
 
     # ------------------------------------------------------------------ recursos
 
@@ -518,6 +534,8 @@ class Clonador:
             self._indice(curso, filas)
             # Lo que el manifiesto conocía y ya no está en Nexus.
             for rel in list(self.man["archivos"]):
+                if not self.personal and Path(rel).parent.name == "entregas":
+                    continue  # tus entregas solo se revisan con --personal
                 if rel not in self._vigentes:
                     self.r.desaparecidos.append(rel)
                     self.man["archivos"][rel]["ya_no_esta_en_nexus"] = True
