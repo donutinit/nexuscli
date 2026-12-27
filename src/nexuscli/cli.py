@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import sys
+from contextlib import contextmanager, redirect_stdout
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from . import __version__, config, texto
 from .estilo import ancho, pintar
@@ -31,6 +34,16 @@ class Salida:
         else:
             texto_fn()
 
+    @contextmanager
+    def resumen(self, si: bool) -> Iterator[None]:
+        """Lo que se enseña antes de confirmar. Con --json va a stderr, para que nadie confirme a
+        ciegas; con --json -y no hace falta."""
+        if not self.json:
+            yield
+            return
+        with redirect_stdout(io.StringIO() if si else sys.stderr):
+            yield
+
 
 def tabla(filas: list[list[Any]], encabezados: list[str]) -> None:
     """Columnas alineadas; las celdas pueden traer color (se mide el ancho visible)."""
@@ -52,7 +65,11 @@ def confirmar(pregunta: str, si: bool) -> None:
         return
     if not sys.stdin.isatty():
         raise SystemExit("No hay terminal para confirmar. Revisa el resumen de arriba y repite con -y.")
-    resp = input(f"{pregunta} [s/N] ").strip().lower()
+    pregunta += " [s/N] "
+    if not sys.stdout.isatty():  # con `| jq` o `> archivo` la pregunta se iría con los datos
+        print(pregunta, end="", file=sys.stderr, flush=True)
+        pregunta = ""
+    resp = input(pregunta).strip().lower()
     if resp not in ("s", "si", "sí", "y", "yes"):
         raise SystemExit("Cancelado.")
 
@@ -103,6 +120,10 @@ def fecha_entrega(e: dict) -> str:
     doc = e.get("Documento") or {}
     ext = e.get("RecursoExterno") or {}
     return texto.fmt_fecha(texto.fecha(doc.get("FechaCreacion") or ext.get("FechaModificacion") or e.get("FechaModificacion")))
+
+
+def fmt_valor(valor: float | None) -> str:
+    return f"{valor:g}" if valor is not None else "-"
 
 
 def autor(p: dict | None) -> str:
@@ -263,7 +284,7 @@ def cmd_tareas(nx: Nexus, args, out: Salida) -> None:
     if args.semana:
         ahora = texto.ahora()
         tareas = [t for t in tareas if t.cierre and 0 <= (t.cierre - ahora).total_seconds() <= 7 * 86400]
-    tareas.sort(key=lambda t: (t.cierre or texto.ahora().replace(year=9999)))
+    tareas.sort(key=lambda t: t.cierre or datetime.max)
     varios = len({t.curso_id for t in tareas}) > 1
 
     def txt():
@@ -273,7 +294,7 @@ def cmd_tareas(nx: Nexus, args, out: Salida) -> None:
         filas = []
         for t in tareas:
             fila = [pintar(t.clave, negrita=True), pintar(str(t.id), "tenue"), fmt_estado(t), fmt_vence(t),
-                    f"{t.valor:g}" if t.valor is not None else "-",
+                    fmt_valor(t.valor),
                     "equipo" if t.en_equipo else "indiv", texto.recortar(t.nombre, 48)]
             if varios:
                 fila.append(pintar(texto.recortar(nx.corto(t.curso_id, t.curso), 24), "hueso"))
@@ -292,7 +313,7 @@ def cmd_tarea(nx: Nexus, args, out: Salida) -> None:
 
     def txt():
         print(pintar(f"{t.clave}  {t.nombre}", negrita=True))
-        print(pintar(f"{texto.curso_corto(t.curso)} · id {t.id} · {t.valor:g} pts · {'en equipo' if t.en_equipo else 'individual'}", "tenue"))
+        print(pintar(f"{texto.curso_corto(t.curso)} · id {t.id} · {fmt_valor(t.valor)} pts · {'en equipo' if t.en_equipo else 'individual'}", "tenue"))
         print(f"Abre {texto.fmt_fecha(t.inicio)} · cierra {texto.fmt_fecha(t.fin)}"
               + (f" · extemporánea hasta {texto.fmt_fecha(t.limite)}" if t.extemporanea and t.limite else ""))
         acepta = [x for x, ok in (("archivos", t.acepta_archivos), ("ligas", t.acepta_ligas)) if ok]
@@ -386,6 +407,17 @@ def _resumen_tarea(t: Tarea, equipo: dict | None) -> list[str]:
     return lineas
 
 
+def _comprobar_entregas(nx: Nexus, t: Tarea) -> list[dict] | None:
+    """Las entregas después de entregar. Si falla solo esta lectura no es un error de la entrega:
+    quien lo tome así la repite y queda doble."""
+    try:
+        return nx.entregas(t)
+    except NexusError as e:
+        print(f"nexuscli: Nexus aceptó la entrega, pero no pude leer la lista para comprobarla ({e}). "
+              f"Revísala con `nexuscli entregas {t.id}` antes de repetir.", file=sys.stderr)
+        return None
+
+
 def cmd_entregar(nx: Nexus, args, out: Salida) -> None:
     archivos = [Path(a).expanduser() for a in args.archivos]
     for a in archivos:
@@ -395,7 +427,7 @@ def cmd_entregar(nx: Nexus, args, out: Salida) -> None:
     if not t.acepta_archivos:
         raise SystemExit(f"{t.clave} {t.nombre} no acepta archivos" + (" (usa `nexuscli liga`)" if t.acepta_ligas else ""))
     equipo_id, equipo = _modo_equipo(nx, t, args)
-    if not out.json:
+    with out.resumen(args.si):
         print("\n".join(_resumen_tarea(t, equipo)))
         for a in archivos:
             print(f"Sube:   {a.name} ({texto.tamano(a.stat().st_size)})")
@@ -404,12 +436,19 @@ def cmd_entregar(nx: Nexus, args, out: Salida) -> None:
     for a in archivos:
         if not out.json:
             print(f"Subiendo {a.name}…", flush=True)
-        resultados.append({"archivo": str(a), **nx.subir_archivo(t, a, equipo_id)})
-    entregas = nx.entregas(t)
+        try:
+            resultados.append({"archivo": str(a), **nx.subir_archivo(t, a, equipo_id)})
+        except NexusError:
+            if resultados:
+                print(f"nexuscli: Ya se entregó: {', '.join(Path(r['archivo']).name for r in resultados)}. "
+                      f"Falló {a.name}; repite solo lo que falta.", file=sys.stderr)
+            raise
+    entregas = _comprobar_entregas(nx, t)
 
     def txt():
-        print("Listo. Entregas registradas ahora:")
-        _imprimir_entregas(entregas)
+        if entregas is not None:
+            print("Listo. Entregas registradas ahora:")
+            _imprimir_entregas(entregas)
 
     out.emitir({"tarea": t.as_dict(), "resultados": resultados, "entregas": entregas}, txt)
 
@@ -420,16 +459,17 @@ def cmd_liga(nx: Nexus, args, out: Salida) -> None:
         raise SystemExit(f"{t.clave} {t.nombre} no acepta ligas (recurso externo); entrega un archivo.")
     equipo_id, equipo = _modo_equipo(nx, t, args)
     titulo = args.titulo or args.url
-    if not out.json:
+    with out.resumen(args.si):
         print("\n".join(_resumen_tarea(t, equipo)))
         print(f"Liga:   {titulo} <{args.url}>")
     confirmar("¿Entregar la liga? El profesor la verá en Nexus.", args.si)
     res = nx.entregar_liga(t, args.url, titulo, equipo_id, embed=args.embed)
-    entregas = nx.entregas(t)
+    entregas = _comprobar_entregas(nx, t)
 
     def txt():
-        print("Listo. Entregas registradas ahora:")
-        _imprimir_entregas(entregas)
+        if entregas is not None:
+            print("Listo. Entregas registradas ahora:")
+            _imprimir_entregas(entregas)
 
     out.emitir({"tarea": t.as_dict(), "resultado": res, "entregas": entregas}, txt)
 
@@ -451,7 +491,7 @@ def cmd_borrar(nx: Nexus, args, out: Salida) -> None:
         print(f"{t.clave} {t.nombre} tiene {len(entregas)} entregas; di cuáles (ids) o usa --todas:")
         _imprimir_entregas(entregas)
         raise SystemExit(2)
-    if not out.json:
+    with out.resumen(args.si):
         print(f"Tarea: {t.clave} {t.nombre} ({texto.curso_corto(t.curso)})")
         print("Se borran:")
         _imprimir_entregas(elegidas)
@@ -537,7 +577,7 @@ def cmd_calificaciones(nx: Nexus, args, out: Salida) -> None:
             for t in d["tareas"]:
                 cal = t["calificacion"]
                 pts = f"{round(cal * (t['valor'] or 0) / 100, 2):g}" if cal is not None else "-"
-                filas.append([t["clave"], f"{round(cal, 1):g}" if cal is not None else "-", f"{t['valor']:g}", pts,
+                filas.append([t["clave"], f"{round(cal, 1):g}" if cal is not None else "-", fmt_valor(t["valor"]), pts,
                               "sí" if t["retroalimentaciones"] else "", texto.recortar(t["nombre"], 55)])
             tabla(filas, ["#", "CAL", "VALOR", "PTS", "COM", "TAREA"])
             print()
@@ -579,7 +619,7 @@ def cmd_responder(nx: Nexus, args, out: Salida) -> None:
     t, r = objetivo
     if not r.get("DerechoReplica"):
         raise SystemExit("Ese comentario no admite respuesta (el profesor no habilitó derecho de réplica).")
-    if not out.json:
+    with out.resumen(args.si):
         print(f"Respuesta a [{args.retro}] en {t.clave} {t.nombre}:\n{indent(args.texto)}")
     confirmar("¿Enviar respuesta? La verá el profesor.", args.si)
     res = nx.responder_retro(t.curso_id, args.retro, args.texto)
@@ -721,7 +761,7 @@ def _imprimir_comentarios(comentarios: list[dict], nivel: int) -> None:
 
 
 def cmd_comentar(nx: Nexus, args, out: Salida) -> None:
-    if not out.json:
+    with out.resumen(args.si):
         print(f"Comentario en el tema {args.tema}" + (f" (respuesta a {args.responde_a})" if args.responde_a else "") + ":")
         print(indent(args.texto))
     confirmar("¿Publicar en el foro? Lo verá todo el grupo.", args.si)
@@ -759,7 +799,7 @@ def cmd_mensajes(nx: Nexus, args, out: Salida) -> None:
 
 
 def cmd_enviar(nx: Nexus, args, out: Salida) -> None:
-    if not out.json:
+    with out.resumen(args.si):
         print(f"Mensaje a la conversación {args.conversacion}:\n{indent(args.texto)}")
     confirmar("¿Enviar?", args.si)
     res = nx.enviar_mensaje(args.conversacion, args.texto)
@@ -772,7 +812,7 @@ def cmd_escribir(nx: Nexus, args, out: Salida) -> None:
     if not profes:
         raise SystemExit("Ese curso no tiene profesor registrado.")
     asunto = args.asunto or texto.recortar(args.texto, 40)
-    if not out.json:
+    with out.resumen(args.si):
         print(f"Nueva conversación con {', '.join(autor(p) for p in profes)} en {c.nombre}")
         print(f"Asunto: {asunto}\n{indent(args.texto)}")
     confirmar("¿Enviar al profesor?", args.si)
@@ -795,7 +835,7 @@ def _recolectar(nx: Nexus, c, sin_foro: bool) -> list[tuple[str, str, dict]]:
     for t in nx.tareas(c):
         base = {"curso": corto, "curso_id": c.id, "clave": t.clave, "tarea": t.nombre, "tarea_id": t.id}
         reg(f"tarea:{c.id}:{t.tipo}:{t.id}", huella(t.fin, t.limite, t.valor),
-            {**base, "tipo": "tarea", "texto": f"cierra {texto.fmt_fecha(t.cierre)} · {t.valor:g} pts",
+            {**base, "tipo": "tarea", "texto": f"cierra {texto.fmt_fecha(t.cierre)} · {fmt_valor(t.valor)} pts",
              "cierre": t.cierre.isoformat() if t.cierre else None})
         if t.calificacion is not None:
             reg(f"calif:{c.id}:{t.tipo}:{t.id}", huella(t.calificacion),
@@ -873,13 +913,14 @@ def cmd_novedades(nx: Nexus, args, out: Salida) -> None:
     cursos = nx.cursos_filtrados(args.curso)
     por_curso = [(c, _recolectar(nx, c, args.sin_foro)) for c in cursos]
     r = clasificar_novedades(visto, por_curso, todo=args.todo)
-    if not args.no_marcar:
-        visto.marcar(r["marcas"])
-        visto.conocer(r["materias"])
+    # Antes de marcar lo de Nexus: si SIASE falla, lo nuevo de Nexus sale la próxima vez.
     de_siase: list[dict] = []
     if args.siase and not args.no_marcar:
         from .cli_siase import novedades_siase
         de_siase = novedades_siase(nx, visto)
+    if not args.no_marcar:
+        visto.marcar(r["marcas"])
+        visto.conocer(r["materias"])
     visto.close()
     cierres = [{"estado": "aviso", "tipo": "cierre", "curso": a.curso, "curso_id": a.curso_id, "tarea": a.curso,
                 "texto": f"{a.texto}.\n{a.comando}"}
@@ -1007,7 +1048,7 @@ def cmd_clonar(nx: Nexus, args, out: Salida) -> None:
 
 def cmd_api(nx: Nexus, args, out: Salida) -> None:
     endpoint = args.endpoint.strip("/")
-    body_raw = args.json or "{}"
+    body_raw = args.cuerpo or "{}"
     if body_raw.startswith("@"):
         body_raw = Path(body_raw[1:]).expanduser().read_text(encoding="utf-8")
     body = json.loads(body_raw)
@@ -1015,7 +1056,8 @@ def cmd_api(nx: Nexus, args, out: Salida) -> None:
     if not metodo.startswith("Consultar"):
         if not args.escribir:
             raise SystemExit(f"{endpoint} no es de lectura (Consultar*). Si de verdad quieres llamarlo, agrega --escribir.")
-        print(f"POST {endpoint} {json.dumps(body, ensure_ascii=False)}")
+        with out.resumen(args.si):
+            print(f"POST {endpoint} {json.dumps(body, ensure_ascii=False)}")
         confirmar("¿Mandar esta llamada que modifica Nexus?", args.si)
     j = nx.c.call(endpoint, body)
     j.pop("Sesion", None)
@@ -1023,7 +1065,6 @@ def cmd_api(nx: Nexus, args, out: Salida) -> None:
 
 
 def _ts(epoch: float):
-    from datetime import datetime
     from zoneinfo import ZoneInfo
     return datetime.fromtimestamp(epoch, ZoneInfo(config.TZ)).replace(tzinfo=None)
 
@@ -1231,7 +1272,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = add("api", cmd_api, "llamada directa a WebApi/<Dominio>/<Método> (lectura; --escribir para lo demás)", si=True)
     sp.add_argument("endpoint", help="p. ej. Curso/ConsultarDetalleCurso")
-    sp.add_argument("json", nargs="?", help="cuerpo JSON o @archivo.json")
+    sp.add_argument("cuerpo", nargs="?", metavar="json", help="cuerpo JSON o @archivo.json")
     sp.add_argument("--escribir", action="store_true")
     return p
 

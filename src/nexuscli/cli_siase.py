@@ -250,7 +250,7 @@ def cmd_inscribir(nx, args, out) -> None:
     afi = _buscar_afi(s, args.id, mes)
     if afi is None:
         raise SiaseError(f"No encontré la AFI {args.id} este mes ni en los dos siguientes (prueba con --mes)")
-    if not out.json:
+    with out.resumen(args.si):
         print(pintar(f"{afi.id}  {afi.evento}", negrita=True))
         print(f"{_area(afi.area)} · {texto.titulo(afi.organizador)}")
         print(f"{fmt_cuando(afi)} · cupo {fmt_cupo(afi)}")
@@ -274,7 +274,7 @@ def cmd_liberar(nx, args, out) -> None:
     ev: EventoAfi | None = next((e for e in s.historial().eventos if e.id == args.id), None)
     if ev is None:
         raise SiaseError(f"No estás pre-registrado en la AFI {args.id}")
-    if not out.json:
+    with out.resumen(args.si):
         print(pintar(f"{ev.id}  {ev.evento}", negrita=True))
         print(f"{_area(ev.area)} · {texto.fmt_fecha(ev.fecha, anio=True)} · {ev.recinto}")
     _confirmar("¿Liberar tu lugar en esta AFI?", args.si)
@@ -627,7 +627,7 @@ def cmd_contestar_encuesta(nx, args, out) -> None:
     escolar = _escolar(nx, args)
     encuesta = escolar.encuesta_docente(args.encuesta)
 
-    if not out.json:
+    with out.resumen(args.si):
         print(pintar(encuesta.nombre, negrita=True))
         print()
     if args.interactivo:
@@ -656,7 +656,7 @@ def cmd_contestar_encuesta(nx, args, out) -> None:
             numero = int(numero_s)
             respuestas[numero] = elegir_opcion(preguntas[numero], valor)
 
-    if not out.json:
+    with out.resumen(args.si):
         print(pintar("Resumen", negrita=True))
         _tabla([[p.numero, respuestas[p.numero].texto, p.texto] for p in encuesta.preguntas],
                ["N", "RESPUESTA", "PREGUNTA"])
