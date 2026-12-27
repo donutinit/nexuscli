@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from nexuscli import config
-from nexuscli.client import Client, LoginError
+from nexuscli.client import Client, LoginError, NexusError
 from nexuscli.pace import Pacer
 from tests.conftest import FakeNexus
 
@@ -76,3 +76,22 @@ def test_credenciales_formatos(tmp_path, monkeypatch):
     f.chmod(0o644)
     with pytest.raises(config.CredencialesError, match="chmod 600"):
         config.load_credentials()
+
+
+def test_login_sin_red_es_un_error_legible(tmp_path):
+    def sin_red(_req):
+        raise httpx.ConnectError("sin conexión")
+
+    with pytest.raises(LoginError, match="sin conexión"):
+        _client(sin_red, tmp_path).login()
+
+
+def test_login_no_se_repite_sin_fin_si_otro_proceso_quita_la_sesion(tmp_path):
+    fake = FakeNexus()
+    fake.on("login.htm", LOGIN_HTML)
+    fake.on("eselcarrera.htm", ESEL_HTML)
+    fake.on("Seguridad/CrearSesionSIASE", {"Sesion": {"AreaAcademicaId": 56, "RolId": 5, "Token": "TKN"}})
+    fake.on("Seguridad/ConsultarPerfil", {"Code": 2011, "Message": "La sesión no existe"})
+    with pytest.raises(NexusError, match="no existe"):
+        _client(fake, tmp_path).login()
+    assert len(fake.calls("eselcarrera.htm")) == 1

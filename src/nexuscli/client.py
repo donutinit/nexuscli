@@ -12,6 +12,7 @@ import json
 import mimetypes
 import os
 import re
+import sys
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -128,13 +129,19 @@ class Client:
 
     def _log(self, msg: str) -> None:
         if self.verbose:
-            print(f"· {msg}", flush=True)
+            print(f"· {msg}", file=sys.stderr, flush=True)  # stdout es de los datos (--json)
 
     def entrar_siase(self) -> str:
         """Login en SIASE. Regresa la página de carreras (eselcarrera.htm), que trae la sesión de
         SIASE (HTMLtrim) y la liga con la que SIASE abre Nexus."""
         cred = self.credenciales()
         self._log("login en SIASE")
+        try:
+            return self._formulario_siase(cred)
+        except httpx.HTTPError as e:
+            raise LoginError(f"no se pudo entrar a SIASE: {e}") from e
+
+    def _formulario_siase(self, cred: config.Credenciales) -> str:
         self.pacer.antes()
         r = self.http.get(config.SIASE_LOGIN)
         self.pacer.despues()
@@ -182,7 +189,8 @@ class Client:
         s.expira = _expira(ses, s.creada)
         self._sesion = s
 
-        perfil = self.call("Seguridad/ConsultarPerfil", {})
+        # _post y no call: si otro proceso ya quitó esta sesión, call volvería a entrar sin fin.
+        perfil = self._post("Seguridad/ConsultarPerfil", {})
         persona = perfil.get("Persona") or {}
         cuenta = (persona.get("Cuentas") or [{}])[0]
         s.persona_id = int(persona.get("PersonaId") or 0)
@@ -296,6 +304,9 @@ class Client:
                 with tmp.open("wb") as fh:
                     for chunk in r.iter_bytes():
                         fh.write(chunk)
+        except httpx.HTTPError as e:
+            tmp.unlink(missing_ok=True)
+            raise NexusError(f"error de red al bajar {url_relativa}: {e}") from e
         finally:
             self.pacer.despues()
         tmp.replace(destino)
