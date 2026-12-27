@@ -91,8 +91,9 @@ def cmd_perfil(nx, args, out) -> None:
     def txt():
         print(pintar(texto.titulo(p.nombre), negrita=True))
         print(f"matrícula {p.matricula} · {texto.titulo(p.carrera)} · {p.plan}")
-        if len(ses.carreras) > 1:
-            print(pintar("otras carreras: " + "; ".join(c["nombre"] for c in ses.carreras[1:]), "tenue"))
+        otras = [c["nombre"] for c in ses.carreras if c != ses.carrera]
+        if otras:
+            print(pintar("otras carreras: " + "; ".join(otras), "tenue"))
 
     out.emitir(data, txt)
 
@@ -128,7 +129,8 @@ def cmd_afis(nx, args, out) -> None:
         visto = Visto(nx.c.state / "visto.db")
         primera_vez = not visto.hay_prefijo("siase:afi:")
         nuevas_ids = set() if primera_vez else {a.id for a in afis if visto.estado(f"siase:afi:{a.id}", "x")}
-        visto.marcar([(f"siase:afi:{a.id}", "x") for a in lista.afis])
+        # Las que esconde un filtro (-b, -d, -s) siguen sin verse; la primera vez se registran todas.
+        visto.marcar([(f"siase:afi:{a.id}", "x") for a in (lista.afis if primera_vez else afis)])
         visto.close()
         afis = [a for a in afis if a.id in nuevas_ids]
     mes_nombre = lista.meses.get(lista.mes or 0, str(lista.mes or ""))
@@ -393,7 +395,7 @@ def cmd_horario(nx, args, out) -> None:
 def novedades_siase(nx, visto: Visto) -> list[dict]:
     """Lo nuevo de SIASE para `nexuscli novedades --siase`. La primera vez solo registra."""
     s = Siase(nx.c)
-    primera = not visto.hay_prefijo("siase:")
+    primera = not visto.hay_prefijo("siase:", salvo="siase:afi:")  # esas también las marca `afis --nuevas`
     regs: list[tuple[str, str, dict]] = []
     periodo, cals = s.calificaciones()
     for c in cals:

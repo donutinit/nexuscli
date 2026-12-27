@@ -411,3 +411,88 @@ def test_novedades_siase_escolar_no_avisa_de_golpe(sia, falso, tmp_path, monkeyp
     falso.encuestas = ["Encuesta de servicios"]
     tipos = {h["tipo"] for h in novedades_siase(SimpleNamespace(c=sia.c), visto)}
     assert not tipos & {"adeudo", "encuesta", "trámite", "parcial"}
+
+
+def test_formulario_manda_un_solo_radio_por_pregunta():
+    """Como el navegador: si la página trae una respuesta marcada, la elegida la sustituye."""
+    pagina = """<form name="mi_forma"><input type="radio" name="HTMLQ1" value="R11" checked>
+<input type="radio" name="HTMLQ1" value="R15"><input type="radio" name="HTMLQ2" value="R21" checked></form>"""
+    assert S.campos_formulario(pagina, marcar={"HTMLQ1": "R15"}) == [("HTMLQ1", "R15"), ("HTMLQ2", "R21")]
+
+
+def _dos_carreras(monkeypatch):
+    una = F.pagina_login()
+    liga = una[una.index(" <a href="):una.index("</a>") + 4]
+    otra = liga.replace("LIC. EN LENG. Y PROD. AUDIOVISUAL 430-02", "MAESTRIA EN ARTES 500-01").replace("='430'", "='500'")
+    monkeypatch.setattr(F, "pagina_login", lambda: una.replace(liga, liga + otra))
+
+
+def test_carrera_elegida_no_se_queda_para_el_siguiente_comando(sia, falso, monkeypatch):
+    _dos_carreras(monkeypatch)
+    S.Siase(sia.c, carrera="maestria").kardex()
+    sia.kardex()
+    planes = [dict(r.url.params)["HTMLCve_Plan_Estudio"] for r in paginas(falso, "econkdx01.htm")]
+    assert planes == ["500", "430"]
+
+
+@pytest.fixture
+def cli_siase(monkeypatch, falso, tmp_path):
+    from datetime import datetime
+    from nexuscli import cli, texto
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "conf"))
+    monkeypatch.setattr(texto, "ahora", lambda: datetime(2026, 10, 8, 10, 30))
+
+    def cliente(pacer=None, verbose=False):
+        return Client(pacer=Pacer("off"), state=tmp_path, http=httpx.Client(transport=httpx.MockTransport(falso)),
+                      credenciales=config.Credenciales(F.MATRICULA, "x", "test"))
+
+    monkeypatch.setattr(cli, "Client", cliente)
+    return lambda *argv: cli.main(["siase", *argv])
+
+
+def test_perfil_lista_las_carreras_que_no_estas_viendo(cli_siase, monkeypatch, capsys):
+    _dos_carreras(monkeypatch)
+    cli_siase("perfil", "--carrera", "maestria")
+    otras = capsys.readouterr().out.split("otras carreras: ")[1]
+    assert "AUDIOVISUAL" in otras and "MAESTRIA" not in otras
+
+
+def test_con_json_la_afi_se_ve_antes_de_confirmar(cli_siase, falso, capsys):
+    with pytest.raises(SystemExit, match="Revisa el resumen de arriba"):
+        cli_siase("inscribir", "4102", "--json")
+    salida = capsys.readouterr()
+    assert salida.out == "" and "Muestra de danza folklórica UANL" in salida.err
+    falso.historial.append(F.EventoFalso(4102, "Muestra de danza", "ARTISTICAS", "09/10/2026 11:00", False, False, 0, "x"))
+    with pytest.raises(SystemExit, match="Revisa el resumen de arriba"):
+        cli_siase("liberar", "4102", "--json")
+    salida = capsys.readouterr()
+    assert salida.out == "" and "Muestra de danza" in salida.err
+    falso.encuestas_docentes = [("enc1|clase1", "Historia del cine - ALMA PÉREZ")]
+    with pytest.raises(SystemExit, match="Revisa el resumen de arriba"):
+        cli_siase("contestar-encuesta", "historia", "--todas", "excelente", "--json")
+    salida = capsys.readouterr()
+    assert salida.out == "" and "Historia del cine" in salida.err and "Excelente" in salida.err
+    assert not paginas(falso, "delSavePreReg20") and falso.encuestas_docentes
+
+
+def test_afis_nuevas_con_filtro_no_da_por_vistas_las_demas(cli_siase, falso, capsys):
+    cli_siase("afis", "--nuevas")
+    falso.afis += [F.AfiFalsa(4901, "DEPORTES", "DEPORTIVAS", "Carrera nocturna", "", "20/10/2026 19:00", "20/10/2026 21:00", 90, 1),
+                   F.AfiFalsa(4902, "CINETECA", "CULTURALES", "Cine en la explanada", "", "21/10/2026 19:00", "21/10/2026 21:00", 90, 1)]
+    capsys.readouterr()
+    cli_siase("afis", "--nuevas", "-b", "explanada")
+    salida = capsys.readouterr().out
+    assert "4902" in salida and "4901" not in salida
+    cli_siase("afis", "--nuevas")
+    salida = capsys.readouterr().out
+    assert "4901" in salida and "4902" not in salida
+
+
+def test_novedades_siase_despues_de_afis_nuevas_solo_registra(sia, falso, tmp_path):
+    from types import SimpleNamespace
+    from nexuscli.cli_siase import novedades_siase
+    from nexuscli.store import Visto
+    visto = Visto(tmp_path / "visto.db")
+    visto.marcar([("siase:afi:4102", "x")])  # lo que deja `siase afis --nuevas`
+    assert [h["tipo"] for h in novedades_siase(SimpleNamespace(c=sia.c), visto)] == ["siase"]

@@ -45,8 +45,12 @@ class Visto:
     def vacio(self) -> bool:
         return self.db.execute("SELECT 1 FROM visto LIMIT 1").fetchone() is None
 
-    def hay_prefijo(self, prefijo: str) -> bool:
-        return self.db.execute("SELECT 1 FROM visto WHERE clave LIKE ? LIMIT 1", (prefijo + "%",)).fetchone() is not None
+    def hay_prefijo(self, prefijo: str, salvo: str | None = None) -> bool:
+        """Si ya hay claves con ese prefijo, sin contar las que empiezan con `salvo`."""
+        return self.db.execute(
+            "SELECT 1 FROM visto WHERE clave LIKE ? AND (? IS NULL OR clave NOT LIKE ?) LIMIT 1",
+            (prefijo + "%", salvo, (salvo or "") + "%"),
+        ).fetchone() is not None
 
     def estado(self, clave: str, h: str) -> str | None:
         """None si ya se vio igual; 'nuevo' o 'cambio' si no."""

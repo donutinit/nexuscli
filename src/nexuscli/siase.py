@@ -583,6 +583,9 @@ def campos_formulario(pagina: str, nombre: str = "mi_forma", marcar: dict[str, s
                 campos.append((nombre_c, elegida.attr("value")))
         elif tipo in ("button", "submit", "reset", "image", "file"):
             continue
+        elif tipo == "radio" and nombre_c in marcar:  # uno por grupo: el elegido quita al que venía marcado
+            if marcar[nombre_c] == n.attr("value"):
+                campos.append((nombre_c, n.attr("value")))
         elif tipo in ("checkbox", "radio"):
             if "checked" in n.attrs or marcar.get(nombre_c) == n.attr("value"):
                 campos.append((nombre_c, n.attr("value") or "on"))
@@ -633,7 +636,7 @@ class Siase:
 
     def _carrera_ok(self, s: SesionSiase) -> bool:
         if not self.consulta_carrera:
-            return True
+            return s.carreras[:1] == [s.carrera]  # la de siempre, no la de un --carrera anterior
         return texto.normalizar(self.consulta_carrera) in texto.normalizar(s.carrera.get("nombre", ""))
 
     def login(self) -> SesionSiase:

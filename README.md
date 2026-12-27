@@ -110,7 +110,7 @@ nexuscli entregas 2.2                              # lo que ya está entregado
 nexuscli borrar 2.2 555                            # por id de entrega, o --todas
 ```
 
-Antes de subir algo, `nexuscli` enseña la tarea, tu equipo, cuándo cierra (y si ya cerró) y lo que ya estaba entregado, y te pide confirmar. Con `-y` no pregunta. Sin terminal, desde un script por ejemplo, no sigue si no le pasas `-y`. En una tarea de equipo hace lo mismo que la web: sube el archivo a la carpeta del equipo y lo vincula como entrega.
+Antes de subir algo, `nexuscli` enseña la tarea, tu equipo, cuándo cierra (y si ya cerró) y lo que ya estaba entregado, y te pide confirmar. Con `-y` no pregunta. Sin terminal, desde un script por ejemplo, no sigue si no le pasas `-y`. Con `--json` ese resumen sale por stderr. En una tarea de equipo hace lo mismo que la web: sube el archivo a la carpeta del equipo y lo vincula como entrega.
 
 <p align="center">
   <img src="docs/img/entregar.png" width="74%" alt="nexuscli entregar: resumen de la tarea y del equipo, confirmación y la entrega registrada">
